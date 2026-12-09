@@ -589,7 +589,8 @@ def client_gone(client) -> bool:
         return True
 
 
-def close_turn(client, head2, held, meta, sent):    """End a stream whose answer was rejected after text reached the client.
+def close_turn(client, head2, held, meta, sent):
+    """End a stream whose answer was rejected after text reached the client.
 
     The attempt cannot be re-sent: its text is already in the client's message
     and a second answer would be appended to the first. The rejected event is
@@ -635,6 +636,11 @@ def run_stream(reader, client, head2: bytes, attempt: int) -> bool:
             if end is None:
                 break
             event, buf = buf[:end.end()], buf[end.end():]
+            # The client can leave at any moment; without this the engine keeps generating
+            # into a dead socket (measured 2026-12-09: 66k tokens on an orphaned request).
+            if client_gone(client):
+                log("client left mid-answer — the request is aborted")
+                return True
             kind, data = classify_event(event)
             if data and not meta.get("id"):
                 meta = data
@@ -658,9 +664,6 @@ def run_stream(reader, client, head2: bytes, attempt: int) -> bool:
             if kind == "content":
                 text = True
             if not text and kind != "final":
-                if client_gone(client):
-                    log("client left while the answer was held — the request is aborted")
-                    return True
                 held.append(event)
                 continue
             if not sent:
