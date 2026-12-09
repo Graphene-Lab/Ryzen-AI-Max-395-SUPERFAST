@@ -51,6 +51,7 @@ import hmac
 import json
 import os
 import re
+import select
 import socket
 import subprocess
 import threading
@@ -570,8 +571,25 @@ def flush_out(client, head2, events, sent, finish=True):
         end_chunks(client)
 
 
-def close_turn(client, head2, held, meta, sent):
-    """End a stream whose answer was rejected after text reached the client.
+def client_gone(client) -> bool:
+    """True when the client closed its end of the connection.
+
+    While the answer is held (nothing written yet) a client that gives up cannot be
+    noticed by a failed write, so the engine keeps generating into a stream nobody
+    reads: measured 2026-12-09, one orphaned AgentBridge request produced 66k tokens
+    and held the profile for over an hour. The read side is the only liveness signal
+    that costs nothing: a closed socket is readable and returns EOF.
+    """
+    try:
+        readable, _, _ = select.select([client], [], [], 0)
+        if not readable:
+            return False
+        return not client.recv(1, socket.MSG_PEEK)
+    except Exception:
+        return True
+
+
+def close_turn(client, head2, held, meta, sent):    """End a stream whose answer was rejected after text reached the client.
 
     The attempt cannot be re-sent: its text is already in the client's message
     and a second answer would be appended to the first. The rejected event is
@@ -640,6 +658,9 @@ def run_stream(reader, client, head2: bytes, attempt: int) -> bool:
             if kind == "content":
                 text = True
             if not text and kind != "final":
+                if client_gone(client):
+                    log("client left while the answer was held — the request is aborted")
+                    return True
                 held.append(event)
                 continue
             if not sent:
