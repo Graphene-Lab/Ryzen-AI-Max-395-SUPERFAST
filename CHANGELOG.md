@@ -4,6 +4,20 @@
 
 ### Fixed
 
+- **A profile left `failed` no longer poisons every later request.** In `mode auto`, when the engine
+  was down and the requested profile was not the one "loading", the gateway answered **503 at once**
+  instead of starting it: measured 2026-12-10, one failed `ornith122` load made the next request for
+  `nemotron` come back 503 in 0 s with no model loaded at all. `decide()` now starts the requested
+  profile whenever nothing serves, and the same three-hop test (nemotron → 122B → nemotron) answers
+  200 / 502 / **200**, where it used to answer 200 / 502 / 503.
+- **`--no-mmap` does not rescue the 122B**, and the unit does not carry it: with it the load still
+  died at the warm-up with `vk::DeviceLostError` after another profile had run. Four hypotheses have
+  now been measured and excluded — the concat-transpose patch, the auto-fit, the page cache and mmap
+  — so the remaining statement is the one the evidence supports: this profile loads only on a host
+  that has just booted.
+
+### Fixed
+
 - **The 122B loads again: two flags, both measured.** Since the Vulkan
   concat-transpose patch was switched on in the units, `ornith122` never came
   up: with `GGML_VK_CONCAT_TRANSPOSE=1` the load froze at `fitting params to
