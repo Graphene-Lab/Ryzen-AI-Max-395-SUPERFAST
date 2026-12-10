@@ -19,9 +19,9 @@ With `superfast-switch mode auto`, this gateway also reads the `model` field
 of each request, maps it to a profile (`superfast-switch profile-for`) and
 switches when — and only when — the engine is idle. An agent sends a turn
 every few seconds, so switching mid-session would cost a full reload and drop
-the prompt cache: while the engine is busy the gateway answers 409 with the
-profile that is loaded, the one that was asked for, and a retry hint, and it
-touches nothing.
+the prompt cache: while the engine is busy the request waits a bounded time
+for it to go idle, and only then answers 503 with `Retry-After` and the
+profile that is loaded, the one that was asked for, and a retry hint.
 
 ## The answer retry
 
@@ -68,6 +68,16 @@ SWITCH_TIMEOUT = 900
 # same refusal it would have had at once.
 LOAD_WAIT = 600
 LOAD_POLL = 3
+
+# A busy engine is the other half of the same problem: asking for a different model
+# while another generation runs used to answer 409 at once, and a client reads that
+# as "the provider is unreachable" (measured 2026-12-09 on AgentBridge: a chat died
+# with "cannot reach the provider" while the engine was merely busy). The request
+# now waits for the engine to go idle, bounded so a long generation does not hold
+# the client for ever; past the bound the answer is 503 with Retry-After, which is
+# the retry contract a client already understands.
+BUSY_WAIT = 120
+BUSY_POLL = 2
 
 # The engine answers a well-formed request with an empty body (no HTTP status
 # left in it, no "choices" describing a model) a few times per run. The request
@@ -200,12 +210,14 @@ def read_body(client, headers, already):
     return body[:n]
 
 
-def respond(client, code, reason, payload):
+def respond(client, code, reason, payload, retry_after=None):
     data = json.dumps(payload).encode()
+    extra = b"retry-after: %d\r\n" % retry_after if retry_after else b""
     try:
         client.sendall(b"HTTP/1.1 %d %s\r\n" % (code, reason.encode())
                        + b"content-type: application/json\r\n"
                        + b"content-length: %d\r\n" % len(data)
+                       + extra
                        + b"connection: close\r\n\r\n" + data)
     except Exception:
         pass
@@ -298,8 +310,18 @@ def switch_to(active, target):
         current = state.get("active", active)
         if current == target:
             return None
-        if state.get("busy") != "0" or state.get("queued", "0") != "0":
-            return refuse(current, target, "in_use", 40)
+        # Wait for the engine to finish what it is generating before taking it away:
+        # a switch mid-generation would kill that answer.
+        waited = 0.0
+        while state.get("busy") != "0" or state.get("queued", "0") != "0":
+            if waited >= BUSY_WAIT:
+                return refuse(current, target, "in_use", 40)
+            time.sleep(BUSY_POLL)
+            waited += BUSY_POLL
+            state = engine_state()
+            current = state.get("active", current)
+            if current == target:
+                return None
         started = time.time()
         env = dict(os.environ, SUPERFAST_AUTO="1")
         try:
@@ -778,9 +800,12 @@ def handle(client, upstream, key, auto, allow_empty_retry):
         if auto_mode and whole is not None:
             answer = decide(whole)
             if answer:
-                code = 409 if answer.get("state") != "failed" else 502
+                # "busy" and "switching" are temporary: 503 with Retry-After is the
+                # contract a client already retries on. Only a real failure is 502.
+                code = 502 if answer.get("state") == "failed" else 503
                 return respond(client, code,
-                               "Conflict" if code == 409 else "Bad Gateway", answer)
+                               "Bad Gateway" if code == 502 else "Service Unavailable",
+                               answer, answer.get("retry_after"))
         if allow_empty_retry and whole is not None and is_completion(head):
             # A valid request can still draw an answer the engine itself refuses
             # — an empty body, or a tool call its PEG parser rejected. Repair it
