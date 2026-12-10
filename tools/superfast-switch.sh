@@ -315,6 +315,22 @@ active_profile() {
     echo ""
 }
 
+# A container whose main process is in state D is unkillable: SIGTERM, SIGKILL and
+# `podman rm -f` all wait for a kernel call that never returns, and the GPU memory
+# it holds comes back only with a reboot. `use` checks this so the failure is named
+# instead of hanging on `podman rm -f` at the next start.
+wedged() { # unit
+    local unit="$1" name pid stat
+    # An engine that answers is not wedged, whatever its process is doing.
+    http_ok && return 1
+    name="${unit%.service}-server"
+    pid="$(podman inspect -f '{{.State.Pid}}' "$name" 2>/dev/null)" || return 1
+    [ -n "$pid" ] || return 1
+    stat="$(ps -o stat= -p "$pid" 2>/dev/null | tr -d ' ')"
+    case "$stat" in D*) return 0 ;; esac
+    return 1
+}
+
 # --- who decides which profile serves ---------------------------------------
 #
 # `pinned` (the default) keeps the loaded profile whatever a client asks for:
@@ -587,6 +603,12 @@ cmd_use() {
 # the two it is, and what to do, is worth three lines here.
 not_ready_hint() { # unit
     local unit="$1" pool f
+    if wedged "$unit"; then
+        echo "  The container's main process is in state D: podman cannot remove it," >&2
+        echo "  it keeps whatever GPU memory it took, and every later start hangs on" >&2
+        echo "  the corpse. Nothing clears this but a reboot of the host." >&2
+        return
+    fi
     if journalctl --user -u "$unit" --no-pager --since '20 min ago' 2>/dev/null \
        | tail -n 500 | grep -q 'model ready' \
        && ! journalctl --user -u "$unit" --no-pager --since '20 min ago' 2>/dev/null \
@@ -600,8 +622,7 @@ not_ready_hint() { # unit
         echo "  its own watchdog kills it at 180 s and systemd restarts it. Seeing" >&2
         echo "  this repeatedly means the host needs a reboot." >&2
     elif journalctl --user -u "$unit" --no-pager --since '20 min ago' 2>/dev/null \
-            | tail -n 500 | grep -q 'DeviceLostError'; then
-        echo "  The engine lost the Vulkan device while loading: vk::DeviceLostError," >&2
+            | tail -n 500 | grep -q 'DeviceLostError'; then        echo "  The engine lost the Vulkan device while loading: vk::DeviceLostError," >&2
         echo "  and the kernel logs amdgpu_gem_va_update_vm: Couldn't update BO_VA" >&2
         echo "  (-12). Measured 2026-12-10 on ornith122: this happens after a few" >&2
         echo "  profile switches even with -fit off, no concat-transpose patch and a" >&2

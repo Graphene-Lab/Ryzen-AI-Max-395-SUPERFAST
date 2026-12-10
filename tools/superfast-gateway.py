@@ -391,18 +391,21 @@ def decide(body):
     active = state.get("active", "none")
     if target == active and state.get("responds") == "1":
         return None
-    if state.get("responds") != "1" or target == active:
-        # A profile that is starting is not a failure: the request waits for the
-        # load and then goes through, which is what a client that does not retry
-        # needs. An engine that is down gets the refusal at once, because there
-        # is nothing to wait for.
-        if not is_loading(target):
-            return refuse(active, target, "unavailable", 60)
-        state = wait_for_load(target)
-        active = state.get("active", active)
-        if state.get("responds") != "1" or target != active:
-            return refuse(active, target, "unavailable", 30)
-        return None
+    if state.get("responds") != "1":
+        # Nothing is serving. A profile that is starting is not a failure: the
+        # request waits for the load and then goes through, which is what a
+        # client that does not retry needs.
+        if is_loading(target):
+            state = wait_for_load(target)
+            active = state.get("active", active)
+            if state.get("responds") != "1" or target != active:
+                return refuse(active, target, "unavailable", 30)
+            return None
+        # Nothing serves and the requested profile is not the one loading: start
+        # it. Refusing here left the gateway stuck on a profile that had already
+        # failed — measured 2026-12-10, a failed ornith122 load made the next
+        # request for nemotron answer 503 at once with no model loaded at all.
+        return switch_to(active, target)
     if state.get("busy") != "0" or state.get("queued", "0") != "0":
         return refuse(active, target, "in_use", 40)
     return switch_to(active, target)
