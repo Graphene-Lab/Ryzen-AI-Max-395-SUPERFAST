@@ -579,6 +579,14 @@ not_ready_hint() { # unit
         echo "  The engine loaded and then wedged while serving, answering no PING:" >&2
         echo "  its own watchdog kills it at 180 s and systemd restarts it. Seeing" >&2
         echo "  this repeatedly means the host needs a reboot." >&2
+    elif journalctl --user -u "$unit" --no-pager --since '20 min ago' 2>/dev/null \
+            | tail -n 500 | grep -q 'fitting params to device memory' \
+       && ! journalctl --user -u "$unit" --no-pager --since '20 min ago' 2>/dev/null \
+            | tail -n 500 | grep -q 'model ready'; then
+        echo "  The engine is stuck while fitting the weights into device memory:" >&2
+        echo "  measured 2026-12-09 on ornith122 — 39 GB resident, 3.7% CPU, ten" >&2
+        echo "  minutes without progress and the port never opened. The GTT left" >&2
+        echo "  over by the previous profiles is fragmented, so the allocator spins." >&2
     fi
     f="$HOME/.config/systemd/user/$unit"
     [ -f "$f" ] || f="${f}.service"
