@@ -532,6 +532,10 @@ cmd_use() {
     done
     systemctl --user enable "${UNIT[$p]}" >/dev/null 2>&1 || true
     if ! unit_active "${UNIT[$p]}"; then
+        # A unit left in "failed" by an earlier attempt refuses to start until the
+        # failure is cleared; without this a retry answers "start request repeated
+        # too quickly" and looks like a profile that cannot load at all.
+        systemctl --user reset-failed "${UNIT[$p]}" >/dev/null 2>&1 || true
         echo "starting ${UNIT[$p]} (${LABEL[$p]})"
         systemctl --user start "${UNIT[$p]}"
     fi
@@ -553,6 +557,22 @@ cmd_use() {
             return 0
         fi
         sleep 5
+        # A load that died in the GPU allocation is not a slow load: the engine
+        # prints vk::DeviceLostError and the port never opens. Waiting the whole
+        # ten minutes hides that from the caller (the gateway, a benchmark), so
+        # the loop gives up as soon as the device is lost. Two minutes of journal
+        # because the restart loop can push the line just outside one.
+        if journalctl --user -u "${UNIT[$p]}" --no-pager --since '2 min ago' 2>/dev/null \
+           | grep -q 'DeviceLostError'; then
+            echo "profile '$p' lost the Vulkan device while loading (after ~$((i * 5))s)" >&2
+            not_ready_hint "${UNIT[$p]}"
+            return 1
+        fi
+        if systemctl --user is-failed "${UNIT[$p]}" >/dev/null 2>&1; then
+            echo "profile '$p' is in the failed state (after ~$((i * 5))s)" >&2
+            not_ready_hint "${UNIT[$p]}"
+            return 1
+        fi
     done
     echo "profile '$p' did not become healthy in time" >&2
     not_ready_hint "${UNIT[$p]}"
@@ -579,6 +599,14 @@ not_ready_hint() { # unit
         echo "  The engine loaded and then wedged while serving, answering no PING:" >&2
         echo "  its own watchdog kills it at 180 s and systemd restarts it. Seeing" >&2
         echo "  this repeatedly means the host needs a reboot." >&2
+    elif journalctl --user -u "$unit" --no-pager --since '20 min ago' 2>/dev/null \
+            | tail -n 500 | grep -q 'DeviceLostError'; then
+        echo "  The engine lost the Vulkan device while loading: vk::DeviceLostError," >&2
+        echo "  and the kernel logs amdgpu_gem_va_update_vm: Couldn't update BO_VA" >&2
+        echo "  (-12). Measured 2026-12-10 on ornith122: this happens after a few" >&2
+        echo "  profile switches even with -fit off, no concat-transpose patch and a" >&2
+        echo "  free GTT, and dropping the page cache does not help. Only the reboot" >&2
+        echo "  gives the engine a clean pool back." >&2
     elif journalctl --user -u "$unit" --no-pager --since '20 min ago' 2>/dev/null \
             | tail -n 500 | grep -q 'fitting params to device memory' \
        && ! journalctl --user -u "$unit" --no-pager --since '20 min ago' 2>/dev/null \

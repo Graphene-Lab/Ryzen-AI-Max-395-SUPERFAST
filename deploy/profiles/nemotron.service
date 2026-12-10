@@ -2,6 +2,13 @@
 Description=SUPERFAST nemotron profile (Nemotron-3.5-Super-VL-120B-A12B UD-Q3_K_XL, port 8731)
 After=network-online.target
 Wants=network-online.target
+# A load that fails in the GPU allocation fails every time, and Restart=on-failure
+# then loops for ever: measured 2026-12-10, ornith122 reached "restart counter is
+# at 31" while each attempt fought the container the previous one had left behind.
+# Three tries are enough to tell a transient from a deterministic failure; after
+# that the unit stays failed and `superfast-switch use` reports it at once.
+StartLimitIntervalSec=600
+StartLimitBurst=3
 
 [Service]
 Type=simple
