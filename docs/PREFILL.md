@@ -203,10 +203,14 @@ delta-net state, so a wrong transpose would corrupt the answer rather than slow
 it. The baseline arm also reproduces the production number (833 against 831
 tok/s at 60k), so the comparison is between two arms of the same engine.
 
-It is **on in the units**: `-e GGML_VK_CONCAT_TRANSPOSE=1` in `ornith.service` and
-`ornith122.service` and in their vision drop-ins. The same measurement on the
-production configuration — 262K window, MTP, vision, through the gateway — gives
-a smaller gain, because the window itself costs more than the patch buys:
+It is **on in the units** for the 35B: `-e GGML_VK_CONCAT_TRANSPOSE=1` in
+`ornith.service` and its vision drop-in. **Not in `ornith122.service`**: on that
+profile the same variable wedges the load (measured 2026-12-10, see
+[MODEL-CARDS.md](MODEL-CARDS.md) — "The 122B needs two flags the vendor card does
+not mention"), so the 122B runs without it and with `-fit off`. The same
+measurement on the production configuration — 262K window, MTP, vision, through
+the gateway — gives a smaller gain, because the window itself costs more than the
+patch buys:
 
 | prompt | patch off | patch on | delta |
 |---|---|---|---|

@@ -2,6 +2,23 @@
 
 ## Unreleased
 
+### Fixed
+
+- **The 122B loads again: two flags, both measured.** Since the Vulkan
+  concat-transpose patch was switched on in the units, `ornith122` never came
+  up: with `GGML_VK_CONCAT_TRANSPOSE=1` the load froze at `fitting params to
+  device memory` (GTT 0) or, with the fit off, at 5 GiB of GTT inside
+  `ttm_bo_lru_cursor_next`, the process unkillable in state `D` and its GTT
+  held until a reboot. With llama.cpp's auto-fit left on, the engine instead
+  loaded and died on the first decode after 400 s with `vk::DeviceLostError`
+  (`amdgpu_gem_va_update_vm: Couldn't update BO_VA (-12)`), because the fit had
+  reserved the whole pool. The profile now runs **without the variable** and
+  with **`-fit off`** in both the unit and the vision drop-in: ready in 340 s,
+  22.5 t/s decode, 262K context, f16 KV and the projector all intact. Italian
+  checked in both modes (8 s and 13 s for ~120 words, no errors). The unit
+  carries the reasoning as a comment; the remedy for a wedge stays the reboot,
+  because `mem_info_gtt_used` reads 0 while the pool is still held.
+
 ### Added
 
 - **A fourth profile: Inkling-2-Mini, on an engine the fork does not have.**

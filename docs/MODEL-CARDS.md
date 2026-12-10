@@ -39,6 +39,23 @@ because its MXFP4 quant ships none.
 budget. Asked with 120 tokens and the reasoning channel open it returns an empty `content`, because
 the trace eats the budget — the same failure measured on the code benchmark.
 
+**The 122B needs two flags the vendor card does not mention.** Measured on 2026-12-10, on a freshly
+booted host, one variable at a time:
+
+- **No `GGML_VK_CONCAT_TRANSPOSE=1`.** The Vulkan concat-transpose patch the 35B carries wedges this
+  profile's allocation: the load froze at `fitting params to device memory` with the GTT stuck at 0,
+  and with the fit off it froze at 5 GiB of GTT inside `ttm_bo_lru_cursor_next`, process unkillable in
+  state `D`. Without the variable the same line loads in 340 s.
+- **`-fit off`.** With llama.cpp's auto-fit on, the engine loaded and then the first decode died after
+  400 s with `vk::DeviceLostError`, the kernel logging `amdgpu_gem_va_update_vm: Couldn't update BO_VA
+  (-12)`: the fit had reserved the whole pool and left nothing for the compute buffers.
+
+With both, the profile serves 262K of context with the f16 KV and the vision projector: 22.5 t/s
+decode, and Italian prose clean in both modes (8 s with `enable_thinking: false`, 13 s with it on).
+**After a wedge nothing else helps but a reboot:** the unkillable `llama-server` keeps its GTT, and
+`mem_info_gtt_used` then reads 0 while the pool is still gone — a load started in that state fails
+even with the right flags.
+
 ## ornith — julianmb/Ornith-1.5-35B-A3B-ROCmFP4-GGUF
 
 The card documents a runtime bug and a way to switch the reasoning off.

@@ -11,14 +11,25 @@ ExecStart=/usr/bin/podman run --name ornith122-server --rm -p 127.0.0.1:8731:873
   --device /dev/kfd --device /dev/dri --group-add keep-groups \
   --security-opt seccomp=unconfined --ipc=host \
   -v __ORNITH122_DIR__:/models:ro \
-  -e GGML_VK_CONCAT_TRANSPOSE=1 \
   localhost/superfast-vk:patch0012 \
   -m /models/Ornith-1.5-122B.MXFP4_MOE.gguf \
   --host 0.0.0.0 --port 8731 \
   -c 262144 --alias ornith-1.5-122b --jinja \
-  --flash-attn on \
+  --flash-attn on -fit off \
   --parallel 1 --timeout 0 \
   --spec-type draft-mtp --spec-draft-n-max 2 --spec-draft-p-min 0.6 --spec-mtp-strict-qwen
+# No GGML_VK_CONCAT_TRANSPOSE here, and that is deliberate: the Vulkan
+# concat-transpose patch the 35B carries wedges this profile. Measured
+# 2026-12-10 on a freshly booted host: with the variable the load froze at
+# "fitting params to device memory" (GTT stuck at 0), and with -fit off it
+# froze at 5 GiB of GTT inside ttm_bo_lru_cursor_next with the process
+# unkillable in state D. Without the variable the same line loads in 340 s.
+#
+# -fit off is required too: with llama.cpp's auto-fit on, the engine loaded
+# and then the first decode died after 400 s with vk::DeviceLostError
+# (kernel: amdgpu_gem_va_update_vm: Couldn't update BO_VA (-12)) — the fit had
+# reserved the whole pool and left nothing for the compute buffers. With the
+# fit off the profile answers, 22.5 t/s decode, Italian clean.
 # The KV cache is f16, the default, and that reverses an earlier choice. The
 # vendor recommends q8_0 for this model and it buys back about 3 GiB of the
 # 262K window, but on this engine the quantized cache costs prefill: measured
