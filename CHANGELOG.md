@@ -4,6 +4,14 @@
 
 ### Fixed
 
+- **The verify phase reported two differences that were not on the machine.** `ornith:--spec-mtp-strict-qwen`
+  asked for a flag the reference unit deliberately omits: `deploy/profiles/ornith.service` records the
+  2026-11-12 measurement (16% of prefill, 1,036 against 1,241 tok/s at 9,916 tokens, for ~3% of decode), so
+  the check now asserts the MTP pair is **absent** — re-adding it without a number that pays for the prefill
+  fails there. The `--reasoning` engine check was a false negative of `set -o pipefail`: `grep -q` closes the
+  pipe on its first match, podman dies of SIGPIPE and the pipeline reports failure on a machine whose engine
+  does carry the flag (measured 2026-12-13: **rc=141** piped, **rc=0** with the help captured first). The help
+  is captured before the grep. With both corrected the phase answers "this machine matches the reference".
 - **A client that sends a tool catalog and `response_format` together no longer gets a 400.** The
   engine builds one grammar for the two, the lazy path leaves the root rule empty and the whole
   request is refused with `400 Failed to initialize samplers: failed to parse grammar`

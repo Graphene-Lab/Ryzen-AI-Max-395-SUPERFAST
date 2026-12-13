@@ -831,7 +831,7 @@ phase_verify() {
     local fails=0 spec profile want unit cmdline t gw_unit
     log "== verify: the machine matches the reference configuration =="
 
-    for spec in "ornith:--reasoning on" "ornith:--spec-mtp-strict-qwen" \
+    for spec in "ornith:--reasoning on" \
                 "ornith:--timeout 0" "ornith:--parallel 1" \
                 "gemma:--parallel 1" "gemma:--timeout 0"; do
         profile="${spec%%:*}"; want="${spec#*:}"
@@ -852,6 +852,19 @@ phase_verify() {
         fi
     done
 
+    # The MTP pair is off on purpose: deploy/profiles/ornith.service measured
+    # 2026-11-12 that it costs 16% of prefill (1,036 against 1,241 tok/s at 9,916
+    # tokens) for ~3% of decode, which is noise. This asserts the absence, so
+    # re-adding the pair without a decode number that pays for the prefill fails
+    # here instead of silently shipping.
+    ornith_cmd="$(XDG_RUNTIME_DIR="/run/user/$UID_NUM" systemctl --user show ornith.service -p ExecStart --value 2>/dev/null)"
+    if printf '%s' "$ornith_cmd" | grep -q -- '--spec-type draft-mtp'; then
+        log "  FAIL ornith.service carries the MTP pair: 16% of prefill for ~3% of decode (see the unit)"
+        fails=$((fails + 1))
+    else
+        log "  ok   ornith.service leaves the MTP pair off, as measured"
+    fi
+
     for t in amdgpu.gttsize=122880 ttm.pages_limit=31457280; do
         if grep -q -- "$t" /proc/cmdline; then
             log "  ok   kernel command line carries $t"
@@ -862,8 +875,13 @@ phase_verify() {
     done
 
     if podman image exists localhost/superfast-vk:patch0012 2>/dev/null; then
-        if podman run --rm --entrypoint /usr/bin/llama-server \
-             localhost/superfast-vk:patch0012 --help 2>&1 | grep -q -- '--reasoning'; then
+        # The help is captured BEFORE the grep: under `set -o pipefail` a `grep -q`
+        # that finds its match closes the pipe, podman dies of SIGPIPE (141) and the
+        # pipeline reports failure — a false negative measured 2026-12-13 on a machine
+        # whose engine does carry the flag (rc=141 piped, rc=0 captured).
+        engine_help="$(podman run --rm --entrypoint /usr/bin/llama-server \
+             localhost/superfast-vk:patch0012 --help 2>&1 || true)"
+        if printf '%s' "$engine_help" | grep -q -- '--reasoning'; then
             log "  ok   engine has --reasoning (patch 0012)"
         else
             log "  FAIL engine has no --reasoning: rebuild it with VULKAN_ENGINE=1"
