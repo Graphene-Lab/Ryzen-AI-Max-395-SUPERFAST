@@ -376,6 +376,43 @@ def wait_for_load(target):
     return state
 
 
+def strip_response_format(head, body):
+    """Return (head, body) with response_format removed when the request carries tools.
+
+    llama.cpp cannot build one grammar for a tool catalog and a JSON-object
+    response_format together: the lazy-grammar path leaves the root rule empty and
+    the whole request is refused with 400 "Failed to initialize samplers: failed to
+    parse grammar" (ggml-org/llama.cpp#31342; the upstream fix covers other chat
+    templates, not the ones we serve). Measured 2026-12-13 on the nemotron profile:
+    one tool alone answers, response_format alone answers, the two together 400 —
+    and the catalog already constrains the reply, so the field adds nothing there.
+
+    Dropping it here makes every client work, not just the ones we can rebuild:
+    AgentBridge, Qwen Code, the benchmarks. Requests without tools, and requests
+    whose length is not declared (chunked), are forwarded untouched.
+    """
+    if not body or b'"response_format"' not in body or b'"tools"' not in body:
+        return head, body
+    if not re.search(rb"(?im)^content-length:", head):
+        return head, body
+    try:
+        data = json.loads(body)
+    except Exception:
+        return head, body
+    if not isinstance(data, dict) or "response_format" not in data:
+        return head, body
+    tools = data.get("tools")
+    if not isinstance(tools, list) or not tools:
+        return head, body
+    data.pop("response_format")
+    new_body = json.dumps(data, separators=(",", ":")).encode()
+    # Only the digits change: matching the whole line would eat its CR and leave a
+    # bare LF, which breaks the header block for the engine.
+    new_head = re.sub(rb"(?im)^content-length:\s*\d+", b"content-length: %d" % len(new_body), head)
+    log("dropped response_format: the request carries %d tool(s)" % len(tools))
+    return new_head, new_body
+
+
 def decide(body):
     """None to forward the request, or the payload to answer with."""
     try:
@@ -793,13 +830,21 @@ def handle(client, upstream, key, auto, allow_empty_retry):
                                       "type": "auth_error"}})
         headers = parse_head(head)
         auto_mode = auto and mode() == "auto"
-        inspect = auto_mode or allow_empty_retry
+        # A completion body is read whole even when neither the auto switch nor the
+        # empty-answer retry asks for it: the tools + response_format rewrite below
+        # needs the body, and it is the one that keeps every client working.
+        inspect = auto_mode or allow_empty_retry or is_completion(head)
         # A client that waits for "100 Continue" has not sent its body yet;
         # without this the read below would block until it gives up.
         if inspect and headers.get("expect", "").lower() == "100-continue":
             client.sendall(b"HTTP/1.1 100 Continue\r\n\r\n")
         whole = read_body(client, headers, rest) if inspect else None
         body = whole if whole is not None else rest
+        if whole is not None:
+            # An engine that refuses tools + response_format would refuse every client
+            # that sends both; the rewrite is the one place that fixes all of them.
+            head, body = strip_response_format(head, whole)
+            whole = body
         if auto_mode and whole is not None:
             answer = decide(whole)
             if answer:

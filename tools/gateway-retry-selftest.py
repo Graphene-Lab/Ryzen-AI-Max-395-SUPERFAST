@@ -29,6 +29,10 @@ PEG = (b'data: {"error":{"code":500,"message":"The model produced output that '
        b'does not match the expected peg-native format","type":"server_error"}}\n\n')
 DONE = b"data: [DONE]\n\n"
 
+# Request bodies the fake engine received, in arrival order: a scenario that
+# checks what the gateway forwarded reads the last one.
+SEEN = []
+
 
 def free_port():
     s = socket.socket()
@@ -92,6 +96,7 @@ class Engine:
                 break
             rest += data
         with self.lock:
+            SEEN.append(rest[:length])
             scenario = self.scenarios.pop(0) if self.scenarios else []
         self.write(conn, scenario)
 
@@ -149,9 +154,12 @@ def start_gateway(upstream_port):
     raise SystemExit("gateway did not start")
 
 
-def ask(port, stream=True):
-    body = json.dumps({"model": "fake", "stream": stream,
-                       "messages": [{"role": "user", "content": "hi"}]}).encode()
+def ask(port, stream=True, extra=None):
+    payload = {"model": "fake", "stream": stream,
+               "messages": [{"role": "user", "content": "hi"}]}
+    if extra:
+        payload.update(extra)
+    body = json.dumps(payload).encode()
     conn = socket.create_connection(("127.0.0.1", port), timeout=60)
     conn.settimeout(60)
     conn.sendall(b"POST /v1/chat/completions HTTP/1.1\r\nhost: x\r\n"
@@ -200,11 +208,11 @@ def text_of(body):
                    for p in payloads(body))
 
 
-def run_case(name, scenarios, stream, check):
+def run_case(name, scenarios, stream, check, extra=None):
     engine = Engine(scenarios)
     proc, port, log = start_gateway(engine.port)
     try:
-        head, body = ask(port, stream)
+        head, body = ask(port, stream, extra)
         check(head, body)
         print("PASS  " + name)
         return True
@@ -275,6 +283,20 @@ def main():
                     ["json", 200, b'{"choices":[{"message":{"role":"assistant",'
                                     b'"content":"whole answer"}}]}']],
                    False, json_retry)
+
+    def tools_rewrite(head, body):
+        # The engine refuses tools + response_format with 400 "failed to parse
+        # grammar" (llama.cpp#31342): the gateway must hand it the catalog alone.
+        assert b"200" in head.split(b"\r\n")[0], head[:80]
+        assert text_of(body) == "hello", text_of(body)
+        sent = json.loads(SEEN[-1])
+        assert "response_format" not in sent, sent
+        assert sent["tools"], sent
+
+    ok &= run_case("tools + response_format reaches the engine without response_format",
+                   [["sse", chunk("hello"), chunk(finish="stop"), DONE]], True, tools_rewrite,
+                   extra={"tools": [{"type": "function", "function": {"name": "ping"}}],
+                          "response_format": {"type": "json_object"}})
 
     print("SELFTEST " + ("OK" if ok else "FAILED"))
     return 0 if ok else 1

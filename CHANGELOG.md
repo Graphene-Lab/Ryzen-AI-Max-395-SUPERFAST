@@ -4,6 +4,19 @@
 
 ### Fixed
 
+- **A client that sends a tool catalog and `response_format` together no longer gets a 400.** The
+  engine builds one grammar for the two, the lazy path leaves the root rule empty and the whole
+  request is refused with `400 Failed to initialize samplers: failed to parse grammar`
+  (llama.cpp#31342; the fix in #31637 is still open and covers `qwen3-coder`, `ministral3` and
+  `deepseek` only, not the `Content-only` format the `nemotron` profile uses). Measured 2026-12-13 on
+  this host: **one** tool alone answers, `response_format` alone answers, the two together 400 —
+  the catalog's size has nothing to do with it. The gateway now drops `response_format` when the
+  request carries a non-empty `tools` list, which fixes every client at once (AgentBridge, Qwen Code,
+  the benchmarks) instead of each one on its own. Requests without tools, and requests without a
+  declared length, are forwarded untouched; `tools/superfast-gateway.py` and its self-test carry the
+  case, and the installer's verify phase fails on a gateway copy that lacks the rewrite.
+  It cost the 04:00 scheduled podcast on the AgentBridge machine: the first model call was refused,
+  no episode was produced, and the publisher that reacts to the file never fired.
 - **A profile left `failed` no longer poisons every later request.** In `mode auto`, when the engine
   was down and the requested profile was not the one "loading", the gateway answered **503 at once**
   instead of starting it: measured 2026-12-10, one failed `ornith122` load made the next request for

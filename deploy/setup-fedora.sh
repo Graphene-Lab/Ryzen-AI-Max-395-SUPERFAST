@@ -900,6 +900,17 @@ phase_verify() {
         log "  FAIL gateway copy lacks send_answer_retry/stream_answer (stale file)"
         fails=$((fails + 1))
     fi
+    # A client that sends a tool catalog and response_format together is refused by
+    # llama.cpp with 400 "failed to parse grammar" (one grammar for both, empty root
+    # rule: llama.cpp#31342, and its fix covers other templates, not ours). The
+    # gateway drops the field when tools are present, which is what keeps every
+    # client working; a stale copy silently brings the 400 back.
+    if grep -q 'def strip_response_format' "$gw_copy" 2>/dev/null; then
+        log "  ok   gateway drops response_format when the request carries tools"
+    else
+        log "  FAIL gateway copy lacks strip_response_format (tools + response_format will 400)"
+        fails=$((fails + 1))
+    fi
 
     if [ "$fails" -eq 0 ]; then
         log "verify: this machine matches the reference"
